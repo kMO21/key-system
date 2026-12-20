@@ -47,7 +47,7 @@ local a=2^32;local b=a-1;local function c(d,e)local f,g=0,1;while d~=0 or e~=0 d
 local lEncode, lDecode, lDigest = a3, aw, Z;
 
 -------------------------------------------------------------------------------
---! CORE FUNCTIONS (REQUESTS & VERIFICATION)
+--! CORE FUNCTIONS
 -------------------------------------------------------------------------------
 
 local useNonce = true
@@ -115,10 +115,9 @@ local function cacheLink()
 end
 
 -------------------------------------------------------------------------------
---! FILE PERSISTENCE (save/load/verify key across rejoins)
+--! FILE PERSISTENCE
 -------------------------------------------------------------------------------
 
--- Save key to disk with a read-back verification so we know it wrote correctly.
 local function saveKey(key)
     if not writefile then
         return false, "writefile not available"
@@ -132,8 +131,6 @@ local function saveKey(key)
         return false, "writefile failed: " .. tostring(err)
     end
 
-    -- Read back to make sure it was written. Some executors (older Fluxus)
-    -- have flaky writefile that succeeds but produces empty files.
     if readfile and isfile then
         local okExists, exists = pcall(isfile, Config.KeyFileName)
         if okExists and exists then
@@ -141,7 +138,7 @@ local function saveKey(key)
             if okRead and content then
                 local trimmed = content:gsub("^%s+", ""):gsub("%s+$", "")
                 if trimmed ~= key then
-                    return false, "write verified failed (got: '" .. tostring(trimmed) .. "')"
+                    return false, "write verified failed"
                 end
             end
         end
@@ -150,7 +147,6 @@ local function saveKey(key)
     return true, "Saved"
 end
 
--- Load key from disk, strip whitespace (some executors append newlines).
 local function loadKey()
     if not isfile or not readfile then
         return nil, "no file I/O"
@@ -166,7 +162,6 @@ local function loadKey()
         return nil, "readfile failed"
     end
 
-    -- Strip leading/trailing whitespace and any newlines
     local key = content:gsub("^%s+", ""):gsub("%s+$", ""):gsub("[\r\n]", "")
     if key == "" then
         return nil, "saved key is empty"
@@ -174,35 +169,89 @@ local function loadKey()
     return key
 end
 
--- Verify the key with PlatoBoost. On success, saves it to disk.
+-- FIXED: parses response body on ALL status codes, tries alternate host
+-- on 5xx/connection failure, returns specific error messages.
 local function redeemKey(key)
     local nonce = generateNonce()
     local body = {identifier = lDigest(fGetHwid()), key = key}
     if useNonce then body.nonce = nonce end
 
-    local response, err = safeRequest({
-        Url = host .. "/public/redeem/" .. fToString(Config.ServiceId),
-        Method = "POST",
-        Body = lEncode(body),
-        Headers = {["Content-Type"] = "application/json"}
-    })
-
-    if response and response.StatusCode == 200 then
-        local decoded = lDecode(response.Body)
-        if decoded.success and decoded.data.valid then
-            if useNonce then
-                if decoded.data.hash == lDigest("true" .. "-" .. nonce .. "-" .. Config.PlatoSecret) then
-                    saveKey(key)
-                    return true, "Success"
-                end
-                return false, "Integrity Check Failed"
-            end
-            saveKey(key)
-            return true, "Success"
-        end
-        return false, decoded.message or "Invalid Key"
+    -- Build host list: current host first, then alternate
+    local hosts = {}
+    if host == "https://api.platoboost.com" then
+        hosts = { "https://api.platoboost.com", "https://api.platoboost.net" }
+    else
+        hosts = { "https://api.platoboost.net", "https://api.platoboost.com" }
     end
-    return false, err or "Server Error"
+
+    local lastErr = "Server Error"
+    for hostIdx, tryHost in ipairs(hosts) do
+        local response, err = safeRequest({
+            Url = tryHost .. "/public/redeem/" .. fToString(Config.ServiceId),
+            Method = "POST",
+            Body = lEncode(body),
+            Headers = {["Content-Type"] = "application/json"}
+        })
+
+        if not response then
+            lastErr = err or "Connection Error"
+            -- Try next host on connection failure
+            if hostIdx < #hosts then continue end
+            break
+        end
+
+        local status = response.StatusCode
+        local decoded = nil
+        pcall(function() decoded = lDecode(response.Body) end)
+
+        if status == 200 then
+            if decoded and decoded.success and decoded.data and decoded.data.valid then
+                if useNonce then
+                    if decoded.data.hash == lDigest("true" .. "-" .. nonce .. "-" .. Config.PlatoSecret) then
+                        saveKey(key)
+                        host = tryHost
+                        return true, "Success"
+                    end
+                    return false, "Integrity Check Failed"
+                end
+                saveKey(key)
+                host = tryHost
+                return true, "Success"
+            end
+            -- 200 but not valid — key is genuinely dead
+            return false, (decoded and decoded.message) or "Invalid Key"
+        end
+
+        -- Non-200. Log body so user can paste it back for debugging.
+        pcall(function()
+            print("[KeySystem] Redeem failed: HTTP " .. tostring(status)
+                .. " | body: " .. tostring(response.Body):sub(1, 250))
+        end)
+
+        -- Build the most useful error message we can
+        local msg = nil
+        if decoded and decoded.message then
+            msg = tostring(decoded.message)
+        end
+
+        if status == 429 then
+            lastErr = "Rate limited (HTTP 429) - wait a few seconds and retry"
+            break  -- rate limit doesn't help to retry immediately
+        elseif status == 401 or status == 403 then
+            lastErr = (msg or "Unauthorized") .. " (HTTP " .. status .. ") - key invalid or expired"
+            break  -- key is dead, no point retrying
+        elseif status >= 500 then
+            lastErr = (msg or "Server error") .. " (HTTP " .. status .. ")"
+            -- Try the alternate host on server-side failures
+            if hostIdx < #hosts then continue end
+            break
+        else
+            lastErr = (msg or "Error") .. " (HTTP " .. status .. ")"
+            break
+        end
+    end
+
+    return false, lastErr
 end
 
 -------------------------------------------------------------------------------
@@ -224,20 +273,20 @@ local function StartMainScript()
 end
 
 -------------------------------------------------------------------------------
---! AUTO-LOGIN (runs BEFORE GUI, retries on network errors)
+--! AUTO-LOGIN
 -------------------------------------------------------------------------------
 
--- Returns: ok (bool), message (string)
--- On success: main script is already running, caller should return.
--- On failure: message explains why so GUI can display it.
 local function TryAutoLogin()
+    -- FIX: Ensure host is set correctly before redeeming. Previously this
+    -- was only called from cacheLink (Get Key button), so auto-login always
+    -- hit the primary host with no fallback.
+    checkConnectivity()
+
     local savedKey, err = loadKey()
     if not savedKey then
         return false, err or "No saved key"
     end
 
-    -- Retry on network-ish failures so a slow join doesn't force re-entry.
-    -- Do NOT retry on "Invalid Key" — that means the key is actually dead.
     local lastMsg = "Unknown error"
     for attempt = 1, 3 do
         local success, msg = redeemKey(savedKey)
@@ -249,19 +298,21 @@ local function TryAutoLogin()
         lastMsg = msg or "Unknown error"
         local lower = string.lower(lastMsg)
 
-        -- Only retry if it looks like a network / server issue
-        local isNetworkErr = string.find(lower, "connection")
-            or string.find(lower, "server")
-            or string.find(lower, "network")
+        -- Retry only on transient errors: connection, timeout, 5xx, rate limit
+        local isTransient = string.find(lower, "connection")
             or string.find(lower, "unreachable")
             or string.find(lower, "timeout")
+            or string.find(lower, "server error")
+            or string.find(lower, "rate limit")
+            or string.find(lower, "429")
+            or string.find(lower, "5%d%d")  -- 500, 502, 503, 504
 
-        if not isNetworkErr then
-            break -- Key is genuinely invalid, no point retrying
+        if not isTransient then
+            break -- permanent error, retrying won't help
         end
 
         if attempt < 3 then
-            task.wait(1)
+            task.wait(2) -- longer wait for rate limits
         end
     end
 
@@ -363,10 +414,6 @@ local function CreateGUI(initialMessage)
             if Status then
                 Status.Text = "Discord Link Copied!"
                 Status.TextColor3 = Color3.fromRGB(88, 101, 242)
-            end
-            local inviteCode = string.match(Config.DiscordURL, "discord%.gg/([%w-]+)")
-            if syn and syn.request and inviteCode then
-                syn.request({Url = "http://localhost:1111/discord?invite=" .. inviteCode, Method = "GET"})
             end
         end)
 
@@ -476,7 +523,6 @@ local function CreateGUI(initialMessage)
 
     MainFrame.Size = UDim2.new(0, 340, 0, currentYOffset + 160)
 
-    -- Show the auto-login failure reason if we passed one in
     if initialMessage and initialMessage ~= "" then
         Status.Text = initialMessage
         Status.TextColor3 = Color3.fromRGB(255, 150, 0)
@@ -520,15 +566,11 @@ end
 local player = game:GetService("Players").LocalPlayer
 local pGui = player:WaitForChild("PlayerGui")
 
--- If the main script's GUI is already open, just re-run it (no key GUI).
 if pGui:FindFirstChild(Config.MainGuiName) then
     StartMainScript()
     return
 end
 
--- Try the saved key BEFORE building the GUI.
--- If it works: main script loads, GUI never appears.
--- If it fails: GUI shows with the reason so the user knows what went wrong.
 local autoOk, autoMsg = TryAutoLogin()
 if autoOk then
     return
