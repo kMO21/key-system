@@ -114,6 +114,67 @@ local function cacheLink()
     return true, cachedLink
 end
 
+-------------------------------------------------------------------------------
+--! FILE PERSISTENCE (save/load/verify key across rejoins)
+-------------------------------------------------------------------------------
+
+-- Save key to disk with a read-back verification so we know it wrote correctly.
+local function saveKey(key)
+    if not writefile then
+        return false, "writefile not available"
+    end
+    if type(key) ~= "string" or key == "" then
+        return false, "empty key"
+    end
+
+    local ok, err = pcall(writefile, Config.KeyFileName, key)
+    if not ok then
+        return false, "writefile failed: " .. tostring(err)
+    end
+
+    -- Read back to make sure it was written. Some executors (older Fluxus)
+    -- have flaky writefile that succeeds but produces empty files.
+    if readfile and isfile then
+        local okExists, exists = pcall(isfile, Config.KeyFileName)
+        if okExists and exists then
+            local okRead, content = pcall(readfile, Config.KeyFileName)
+            if okRead and content then
+                local trimmed = content:gsub("^%s+", ""):gsub("%s+$", "")
+                if trimmed ~= key then
+                    return false, "write verified failed (got: '" .. tostring(trimmed) .. "')"
+                end
+            end
+        end
+    end
+
+    return true, "Saved"
+end
+
+-- Load key from disk, strip whitespace (some executors append newlines).
+local function loadKey()
+    if not isfile or not readfile then
+        return nil, "no file I/O"
+    end
+
+    local okExists, exists = pcall(isfile, Config.KeyFileName)
+    if not okExists or not exists then
+        return nil, "no saved key"
+    end
+
+    local okRead, content = pcall(readfile, Config.KeyFileName)
+    if not okRead or not content then
+        return nil, "readfile failed"
+    end
+
+    -- Strip leading/trailing whitespace and any newlines
+    local key = content:gsub("^%s+", ""):gsub("%s+$", ""):gsub("[\r\n]", "")
+    if key == "" then
+        return nil, "saved key is empty"
+    end
+    return key
+end
+
+-- Verify the key with PlatoBoost. On success, saves it to disk.
 local function redeemKey(key)
     local nonce = generateNonce()
     local body = {identifier = lDigest(fGetHwid()), key = key}
@@ -131,12 +192,12 @@ local function redeemKey(key)
         if decoded.success and decoded.data.valid then
             if useNonce then
                 if decoded.data.hash == lDigest("true" .. "-" .. nonce .. "-" .. Config.PlatoSecret) then
-                    if writefile then pcall(writefile, Config.KeyFileName, key) end
+                    saveKey(key)
                     return true, "Success"
                 end
                 return false, "Integrity Check Failed"
             end
-            if writefile then pcall(writefile, Config.KeyFileName, key) end
+            saveKey(key)
             return true, "Success"
         end
         return false, decoded.message or "Invalid Key"
@@ -145,7 +206,7 @@ local function redeemKey(key)
 end
 
 -------------------------------------------------------------------------------
---! GUI & MAIN SCRIPT EXECUTION
+--! MAIN SCRIPT LOADER
 -------------------------------------------------------------------------------
 
 local function StartMainScript()
@@ -162,30 +223,54 @@ local function StartMainScript()
     loadstring(game:HttpGet(Config.MainScriptURL))()
 end
 
--- Try to load the saved key from disk and verify it BEFORE building the GUI.
+-------------------------------------------------------------------------------
+--! AUTO-LOGIN (runs BEFORE GUI, retries on network errors)
+-------------------------------------------------------------------------------
+
 -- Returns: ok (bool), message (string)
+-- On success: main script is already running, caller should return.
+-- On failure: message explains why so GUI can display it.
 local function TryAutoLogin()
-    if not isfile or not readfile then
-        return false, "Executor has no file I/O"
+    local savedKey, err = loadKey()
+    if not savedKey then
+        return false, err or "No saved key"
     end
 
-    local okExists, exists = pcall(isfile, Config.KeyFileName)
-    if not okExists or not exists then
-        return false, "No saved key"
+    -- Retry on network-ish failures so a slow join doesn't force re-entry.
+    -- Do NOT retry on "Invalid Key" — that means the key is actually dead.
+    local lastMsg = "Unknown error"
+    for attempt = 1, 3 do
+        local success, msg = redeemKey(savedKey)
+        if success then
+            StartMainScript()
+            return true, "Auto-login success"
+        end
+
+        lastMsg = msg or "Unknown error"
+        local lower = string.lower(lastMsg)
+
+        -- Only retry if it looks like a network / server issue
+        local isNetworkErr = string.find(lower, "connection")
+            or string.find(lower, "server")
+            or string.find(lower, "network")
+            or string.find(lower, "unreachable")
+            or string.find(lower, "timeout")
+
+        if not isNetworkErr then
+            break -- Key is genuinely invalid, no point retrying
+        end
+
+        if attempt < 3 then
+            task.wait(1)
+        end
     end
 
-    local okRead, savedKey = pcall(readfile, Config.KeyFileName)
-    if not okRead or not savedKey or savedKey == "" then
-        return false, "Saved key is empty"
-    end
-
-    local success, msg = redeemKey(savedKey)
-    if success then
-        StartMainScript()
-        return true, "Auto-login success"
-    end
-    return false, msg or "Saved key invalid"
+    return false, "Saved key failed: " .. tostring(lastMsg)
 end
+
+-------------------------------------------------------------------------------
+--! GUI
+-------------------------------------------------------------------------------
 
 local function CreateGUI(initialMessage)
     local player = game:GetService("Players").LocalPlayer
@@ -398,7 +483,7 @@ local function CreateGUI(initialMessage)
     end
 
     VerifyBtn.MouseButton1Click:Connect(function()
-        local key = KeyInput.Text
+        local key = KeyInput.Text:gsub("^%s+", ""):gsub("%s+$", "")
         if key == "" then Status.Text = "Enter a key!"; return end
         Status.Text = "Verifying..."
         local success, msg = redeemKey(key)
@@ -441,13 +526,12 @@ if pGui:FindFirstChild(Config.MainGuiName) then
     return
 end
 
--- Try the saved key BEFORE building the GUI. If it works, the GUI is
--- never created and the user sees nothing but the main script loading.
+-- Try the saved key BEFORE building the GUI.
+-- If it works: main script loads, GUI never appears.
+-- If it fails: GUI shows with the reason so the user knows what went wrong.
 local autoOk, autoMsg = TryAutoLogin()
 if autoOk then
     return
 end
 
--- Auto-login failed (no file / expired key / network down) → show the GUI
--- with the failure reason as the status message.
 CreateGUI(autoMsg)
