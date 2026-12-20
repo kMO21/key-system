@@ -57,11 +57,11 @@ local Settings = {
 	},
 	ESP = {
 		Enabled      = false,
-		Box          = true,
-		Name         = true,
-		Health       = true,
-		Distance     = true,
-		Tracers      = true,
+		Box          = false,
+		Name         = false,
+		Health       = false,
+		Distance     = false,
+		Tracers      = false,
 		TracerOrigin = "Bottom",      -- "Bottom" or "Center"
 	},
 	Misc = {
@@ -143,7 +143,7 @@ end
 --  ROOT WINDOW
 -- ============================================================
 local screenGui = make("ScreenGui", {
-	Name = "ModernPanel",
+	Name = "AlmoHub",
 	ResetOnSpawn = false,
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 	IgnoreGuiInset = true,
