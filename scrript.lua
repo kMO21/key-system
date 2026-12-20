@@ -1,39 +1,23 @@
-
-
--- ⚠️ IMPORTANT: Put this code at the VERY TOP of your Main Script (before obfuscating) ⚠️
-
+-- ============================================================
+--  KEY SYSTEM (your protection block — kept as-is)
+-- ============================================================
 local ProtectionConfig = {
-    -- 🔴 CRITICAL: This MUST exactly match the 'Secret' value in your Key System's Config!
-    -- If your Key System has: Secret = "Test"
-    -- Then this must also be: SecretKey = "Test"
     SecretKey = "Molol22",
-    
-    -- The name of your Hub (shown in the kick message if they try to bypass)
     HubName = "AlmoHub"
 }
 
--- Anti-Bypass Logic: Checks if the Key System successfully set the global variable
 if not _G[ProtectionConfig.SecretKey] then
     local player = game:GetService("Players").LocalPlayer
     if player then
         player:Kick("\n🛡️ Unauthorized Execution 🛡️\n\nPlease use the official Key System to run " .. ProtectionConfig.HubName)
     end
-    return -- Stops the rest of the script from loading!
+    return
 end
-
--------------------------------------------------------------------------------
--- 👇 YOUR MAIN SCRIPT CODE STARTS HERE 👇
--------------------------------------------------------------------------------
 
 print(ProtectionConfig.HubName .. " Loaded Successfully!")
 
-
-
-
-
-
 -- ============================================================
---  Modern Panel UI + Aimbot + ESP
+--  Modern Panel UI + Aimbot + ESP (mouse keybinds + tracers)
 --  Single LocalScript. Place in StarterPlayer > StarterPlayerScripts
 -- ============================================================
 
@@ -67,16 +51,18 @@ local Settings = {
 	Aimbot = {
 		Enabled    = false,
 		HoldToAim  = false,
-		Keybind    = Enum.KeyCode.E,
+		Keybind    = Enum.KeyCode.E,   -- can be KeyCode OR mouse button (set in UI)
 		FOV        = 200,
 		Smoothness = 2,
 	},
 	ESP = {
-		Enabled  = false,
-		Box      = true,
-		Name     = true,
-		Health   = true,
-		Distance = true,
+		Enabled      = false,
+		Box          = true,
+		Name         = true,
+		Health       = true,
+		Distance     = true,
+		Tracers      = true,
+		TracerOrigin = "Bottom",      -- "Bottom" or "Center"
 	},
 	Misc = {
 		ShowFOVCircle = true,
@@ -105,6 +91,38 @@ local function tween(inst, time, goal)
 	TweenService:Create(inst, TweenInfo.new(time, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), goal):Play()
 end
 
+-- Binding helpers: support Enum.KeyCode and Enum.UserInputType (mouse buttons)
+local function bindingName(b)
+	if b == nil then return "?" end
+	if b == Enum.UserInputType.MouseButton1 then return "LMB" end
+	if b == Enum.UserInputType.MouseButton2 then return "RMB" end
+	if b == Enum.UserInputType.MouseButton3 then return "MMB" end
+	return b.Name
+end
+
+local function isBindingHeld(b)
+	if b == nil then return false end
+	local ok, res = pcall(function()
+		if b.EnumType == Enum.KeyCode then
+			return UserInputService:IsKeyDown(b)
+		elseif b.EnumType == Enum.UserInputType then
+			return UserInputService:IsMouseButtonPressed(b)
+		end
+		return false
+	end)
+	return ok and res
+end
+
+local function inputMatchesBinding(input, b)
+	if b == nil then return false end
+	if b.EnumType == Enum.KeyCode then
+		return input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == b
+	elseif b.EnumType == Enum.UserInputType then
+		return input.UserInputType == b
+	end
+	return false
+end
+
 -- Simple team check: if you're on a team, teammates are skipped.
 -- If you're not on a team (FFA), everyone is fair game.
 local function isEnemy(plr)
@@ -129,6 +147,7 @@ local screenGui = make("ScreenGui", {
 	ResetOnSpawn = false,
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 	IgnoreGuiInset = true,
+	DisplayOrder = 10,
 	Parent = PlayerGui,
 })
 
@@ -489,6 +508,51 @@ local function createSlider(parent, text, min, max, default, decimals, callback)
 	return row
 end
 
+local function createCycler(parent, text, options, default, callback)
+	local row = make("Frame", {
+		Size = UDim2.new(1, 0, 0, 34),
+		BackgroundColor3 = THEME.surface,
+		BorderSizePixel = 0,
+		Parent = parent,
+	})
+	addCorner(row, UDim.new(0, 6))
+	make("TextLabel", {
+		Size = UDim2.new(1, -110, 1, 0),
+		Position = UDim2.new(0, 12, 0, 0),
+		BackgroundTransparency = 1,
+		Text = text,
+		Font = Enum.Font.Gotham,
+		TextSize = 13,
+		TextColor3 = THEME.text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Parent = row,
+	})
+	local btn = make("TextButton", {
+		Size = UDim2.fromOffset(94, 24),
+		Position = UDim2.new(1, -104, 0.5, -12),
+		BackgroundColor3 = THEME.toggleOff,
+		Text = default,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+		TextColor3 = THEME.text,
+		AutoButtonColor = false,
+		BorderSizePixel = 0,
+		Parent = row,
+	})
+	addCorner(btn, UDim.new(0, 5))
+
+	local index = 1
+	for i, opt in ipairs(options) do
+		if opt == default then index = i; break end
+	end
+	btn.MouseButton1Click:Connect(function()
+		index = index % #options + 1
+		btn.Text = options[index]
+		if callback then callback(options[index]) end
+	end)
+	return row
+end
+
 local capturingKey = false
 
 local function createKeybind(parent, text, defaultKey, callback)
@@ -514,7 +578,7 @@ local function createKeybind(parent, text, defaultKey, callback)
 		Size = UDim2.fromOffset(84, 24),
 		Position = UDim2.new(1, -94, 0.5, -12),
 		BackgroundColor3 = THEME.toggleOff,
-		Text = defaultKey.Name,
+		Text = bindingName(defaultKey),
 		Font = Enum.Font.GothamMedium,
 		TextSize = 12,
 		TextColor3 = THEME.text,
@@ -532,12 +596,18 @@ local function createKeybind(parent, text, defaultKey, callback)
 	end)
 	UserInputService.InputBegan:Connect(function(input)
 		if not listening then return end
+		local captured = nil
 		if input.UserInputType == Enum.UserInputType.Keyboard then
+			captured = input.KeyCode
+		elseif string.sub(input.UserInputType.Name, 1, 11) == "MouseButton" then
+			captured = input.UserInputType
+		end
+		if captured ~= nil then
 			listening = false
 			capturingKey = false
-			btn.Text = input.KeyCode.Name
+			btn.Text = bindingName(captured)
 			btn.BackgroundColor3 = THEME.toggleOff
-			if callback then callback(input.KeyCode) end
+			if callback then callback(captured) end
 		end
 	end)
 	return row
@@ -589,6 +659,10 @@ do
 	add(createToggle(espPage, "Name",       Settings.ESP.Name,     function(v) Settings.ESP.Name = v end))
 	add(createToggle(espPage, "Health Bar", Settings.ESP.Health,   function(v) Settings.ESP.Health = v end))
 	add(createToggle(espPage, "Distance",   Settings.ESP.Distance, function(v) Settings.ESP.Distance = v end))
+	add(createToggle(espPage, "Tracers",    Settings.ESP.Tracers,  function(v) Settings.ESP.Tracers = v end))
+	add(createCycler(espPage, "Tracer Origin", { "Bottom", "Center" }, Settings.ESP.TracerOrigin, function(v)
+		Settings.ESP.TracerOrigin = v
+	end))
 	add(createSection(espPage, "Team Check"))
 	add(make("TextLabel", {
 		Size = UDim2.new(1, 0, 0, 30),
@@ -619,7 +693,7 @@ do
 		Size = UDim2.new(1, 0, 0, 44),
 		BackgroundColor3 = THEME.surface,
 		BorderSizePixel = 0,
-		Text = "  Aimbot: FOV + smoothness sliders.\n  ESP: box, name, health, distance.",
+		Text = "  Aimbot: FOV + smoothness, mouse or key bind.\n  ESP: box, name, health, distance, tracers.",
 		Font = Enum.Font.Gotham,
 		TextSize = 11,
 		TextColor3 = THEME.textMuted,
@@ -685,10 +759,6 @@ addStroke(targetDot, Color3.new(1, 1, 1), 1)
 -- ============================================================
 --  AIMBOT LOGIC
 -- ============================================================
-local function isAimKeyHeld()
-	return UserInputService:IsKeyDown(Settings.Aimbot.Keybind)
-end
-
 local function getAimTarget()
 	local cam = Workspace.CurrentCamera
 	if not cam then return nil end
@@ -724,7 +794,7 @@ local function onAimStep()
 		targetDot.Visible = false
 		return
 	end
-	if Settings.Aimbot.HoldToAim and not isAimKeyHeld() then
+	if Settings.Aimbot.HoldToAim and not isBindingHeld(Settings.Aimbot.Keybind) then
 		targetDot.Visible = false
 		return
 	end
@@ -772,6 +842,7 @@ local function buildESPEntry(plr)
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		Visible = false,
+		Active = false,
 		Parent = espGui,
 	})
 	local stroke = addStroke(container, Color3.fromRGB(255, 90, 90), 1.5)
@@ -823,9 +894,20 @@ local function buildESPEntry(plr)
 		Parent = container,
 	})
 
+	local tracer = make("Frame", {
+		Name = "Tracer_" .. plr.Name,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		BackgroundColor3 = Color3.fromRGB(255, 90, 90),
+		BorderSizePixel = 0,
+		Visible = false,
+		Active = false,
+		Parent = espGui,
+	})
+
 	return {
 		container = container, stroke = stroke, nameLabel = nameLabel,
 		healthBg = healthBg, healthFill = healthFill, distLabel = distLabel,
+		tracer = tracer,
 	}
 end
 
@@ -833,6 +915,7 @@ Players.PlayerRemoving:Connect(function(plr)
 	local entry = espCache[plr]
 	if entry then
 		entry.container:Destroy()
+		if entry.tracer then entry.tracer:Destroy() end
 		espCache[plr] = nil
 	end
 end)
@@ -840,11 +923,13 @@ end)
 local function updateESP()
 	for _, entry in pairs(espCache) do
 		entry.container.Visible = false
+		if entry.tracer then entry.tracer.Visible = false end
 	end
 	if not Settings.ESP.Enabled then return end
 
 	local cam = Workspace.CurrentCamera
 	if not cam then return end
+	local vp = cam.ViewportSize
 
 	for _, plr in ipairs(Players:GetPlayers()) do
 		if isEnemy(plr) then
@@ -879,6 +964,28 @@ local function updateESP()
 								entry.healthFill.Size    = UDim2.new(1, 0, math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1), 0)
 								entry.distLabel.Visible  = Settings.ESP.Distance
 								entry.distLabel.Text     = tostring(math.floor((cam.CFrame.Position - hrp.Position).Magnitude)) .. "m"
+
+								-- Tracers
+								if Settings.ESP.Tracers and entry.tracer then
+									local origin
+									if Settings.ESP.TracerOrigin == "Center" then
+										origin = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+									else
+										origin = Vector2.new(vp.X * 0.5, vp.Y)
+									end
+									local targetCenter = Vector2.new(topScreen.X, topScreen.Y + height * 0.5)
+									local delta = targetCenter - origin
+									local length = delta.Magnitude
+									if length > 1 then
+										entry.tracer.Visible = true
+										entry.tracer.Size = UDim2.fromOffset(length, 2)
+										entry.tracer.Position = UDim2.fromOffset(
+											(origin.X + targetCenter.X) * 0.5,
+											(origin.Y + targetCenter.Y) * 0.5
+										)
+										entry.tracer.Rotation = math.deg(math.atan2(delta.Y, delta.X))
+									end
+								end
 							end
 						end
 					end
@@ -891,12 +998,12 @@ end
 RunService.RenderStepped:Connect(updateESP)
 
 -- ============================================================
---  UI TOGGLE KEY
+--  UI TOGGLE KEY (supports keyboard or mouse binding)
 -- ============================================================
-UserInputService.InputBegan:Connect(function(input)
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if capturingKey then return end
-	if input.UserInputType == Enum.UserInputType.Keyboard
-		and input.KeyCode == Settings.Misc.ToggleKey then
+	if gameProcessed then return end
+	if inputMatchesBinding(input, Settings.Misc.ToggleKey) then
 		screenGui.Enabled = not screenGui.Enabled
 	end
 end)
