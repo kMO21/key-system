@@ -9,35 +9,35 @@
 ]]
 local Config = {
     -- [1] PlatoBoost Settings
-    ServiceId       = 40849, -- Your PlatoBoost Service ID
-    PlatoSecret     = "b523f31c-61e1-4470-870c-96161e82b266", -- Your PlatoBoost Secret Key
+    ServiceId       = 40849,
+    PlatoSecret     = "b523f31c-61e1-4470-870c-96161e82b266",
 
     -- [2] Anti-Bypass / Global Secret Variable
-    Secret          = "Molol22", -- This makes the script ONLY run from the key script. Even if they copy the original obfuscated script to bypass the key, they won't be able to!
-    
+    Secret          = "Molol22",
+
     -- [3] Scripts & Links
-    MainScriptURL   = "https://raw.githubusercontent.com/kMO21/key-system/refs/heads/main/scrript.lua", -- The raw URL of your main script
-    
-    -- [4] Social Media Settings (Set to true to show, false to hide)
+    MainScriptURL   = "https://raw.githubusercontent.com/kMO21/key-system/refs/heads/main/scrript.lua",
+
+    -- [4] Social Media Settings
     ShowDiscord     = false,
     DiscordURL      = "https://discord.gg/kT55J724BK",
-    
+
     ShowInstagram   = false,
     InstagramURL    = "https://www.instagram.com/oyb0i/",
-    
+
     ShowYoutube     = false,
     YoutubeURL      = "https://www.youtube.com/channel/UCAlXXV1Hbvf7WbfXARuVtiQ",
 
     -- [5] File System
-    KeyFileName     = "Mykey.txt", -- The name of the file where the valid key will be saved for auto-login
+    KeyFileName     = "Mykey.txt",
 
     -- [6] GUI Management
-    OldGuiName      = "AlmoHub", -- Name of the old GUI to destroy if it's already open
-    MainGuiName     = "AlmoHub", -- Name of the main script's GUI to check if it's already executing
+    OldGuiName      = "ModernPanel",
+    MainGuiName     = "ModernPanel",
 
     -- [7] Hub Information & UI Text
-    HubName         = "AlmoHub", -- The main title shown at the top of the GUI
-    HubDescription  = "Get Key" -- The text shown below the title
+    HubName         = "AlmoHub",
+    HubDescription  = "Get Key"
 }
 
 -------------------------------------------------------------------------------
@@ -50,17 +50,16 @@ local lEncode, lDecode, lDigest = a3, aw, Z;
 --! CORE FUNCTIONS (REQUESTS & VERIFICATION)
 -------------------------------------------------------------------------------
 
-local useNonce = true 
+local useNonce = true
 
 local function safeRequest(options)
-    local req = request or http_request or syn_request or (http and http.request )
+    local req = request or http_request or syn_request or (http and http.request)
     if not req then return nil, "HTTP requests not supported" end
     local success, response = pcall(function() return req(options) end)
-    if success and type(response) == "table" then 
-        return response 
-    else 
-       
-        return nil, "Connection Error: " .. tostring(response or "Unknown") 
+    if success and type(response) == "table" then
+        return response
+    else
+        return nil, "Connection Error: " .. tostring(response or "Unknown")
     end
 end
 
@@ -71,13 +70,13 @@ local fGetHwid = gethwid or function() return game:GetService("RbxAnalyticsServi
 local cachedLink, cachedTime = "", 0
 local host = "https://api.platoboost.com"
 
-local function checkConnectivity( )
+local function checkConnectivity()
     local response, err = safeRequest({Url = host .. "/public/connectivity", Method = "GET"})
     if not response or (response.StatusCode ~= 200 and response.StatusCode ~= 429) then
         host = "https://api.platoboost.net"
         local fallbackResponse, fallbackErr = safeRequest({Url = host .. "/public/connectivity", Method = "GET"})
         if not fallbackResponse then
-            return false 
+            return false
         end
     end
     return true
@@ -94,7 +93,7 @@ local function cacheLink()
     if not isConnected then
         return false, "Delta/Network Error! Use VPN or change Executor."
     end
-    
+
     if cachedTime + (10*60) < fOsTime() then
         local response, err = safeRequest({
             Url = host .. "/public/start",
@@ -119,25 +118,25 @@ local function redeemKey(key)
     local nonce = generateNonce()
     local body = {identifier = lDigest(fGetHwid()), key = key}
     if useNonce then body.nonce = nonce end
-    
+
     local response, err = safeRequest({
         Url = host .. "/public/redeem/" .. fToString(Config.ServiceId),
         Method = "POST",
         Body = lEncode(body),
         Headers = {["Content-Type"] = "application/json"}
     })
-    
+
     if response and response.StatusCode == 200 then
         local decoded = lDecode(response.Body)
         if decoded.success and decoded.data.valid then
             if useNonce then
-                if decoded.data.hash == lDigest("true" .. "-" .. nonce .. "-" .. Config.PlatoSecret) then 
-                    if writefile then writefile(Config.KeyFileName, key) end
-                    return true, "Success" 
+                if decoded.data.hash == lDigest("true" .. "-" .. nonce .. "-" .. Config.PlatoSecret) then
+                    if writefile then pcall(writefile, Config.KeyFileName, key) end
+                    return true, "Success"
                 end
                 return false, "Integrity Check Failed"
             end
-            if writefile then writefile(Config.KeyFileName, key) end
+            if writefile then pcall(writefile, Config.KeyFileName, key) end
             return true, "Success"
         end
         return false, decoded.message or "Invalid Key"
@@ -152,22 +151,47 @@ end
 local function StartMainScript()
     local player = game:GetService("Players").LocalPlayer
     local pGui = player:WaitForChild("PlayerGui")
-    
-    if pGui:FindFirstChild(Config.OldGuiName) then 
-        pGui[Config.OldGuiName]:Destroy() 
+
+    if pGui:FindFirstChild(Config.OldGuiName) then
+        pGui[Config.OldGuiName]:Destroy()
         task.wait(0.1)
     end
-    
-    _G[Config.Secret] = true 
-    
+
+    _G[Config.Secret] = true
+
     loadstring(game:HttpGet(Config.MainScriptURL))()
 end
 
-local function CreateGUI()
+-- Try to load the saved key from disk and verify it BEFORE building the GUI.
+-- Returns: ok (bool), message (string)
+local function TryAutoLogin()
+    if not isfile or not readfile then
+        return false, "Executor has no file I/O"
+    end
+
+    local okExists, exists = pcall(isfile, Config.KeyFileName)
+    if not okExists or not exists then
+        return false, "No saved key"
+    end
+
+    local okRead, savedKey = pcall(readfile, Config.KeyFileName)
+    if not okRead or not savedKey or savedKey == "" then
+        return false, "Saved key is empty"
+    end
+
+    local success, msg = redeemKey(savedKey)
+    if success then
+        StartMainScript()
+        return true, "Auto-login success"
+    end
+    return false, msg or "Saved key invalid"
+end
+
+local function CreateGUI(initialMessage)
     local player = game:GetService("Players").LocalPlayer
     local coreGui = game:GetService("CoreGui")
     local targetParent = pcall(function() return coreGui end) and coreGui or player:WaitForChild("PlayerGui")
-    
+
     if targetParent:FindFirstChild("OYB_KeySystem") then targetParent.OYB_KeySystem:Destroy() end
 
     local ScreenGui = Instance.new("ScreenGui", targetParent)
@@ -178,12 +202,12 @@ local function CreateGUI()
     MainFrame.Size = UDim2.new(0, 340, 0, 420)
     MainFrame.Position = UDim2.new(0.5, -170, 0.5, -210)
     MainFrame.BackgroundColor3 = Color3.fromRGB(15, 15, 15)
-    MainFrame.Active = true;
+    MainFrame.Active = true
     MainFrame.Draggable = true
     Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 15)
-    
+
     local mainStroke = Instance.new("UIStroke", MainFrame)
-    mainStroke.Thickness = 2;
+    mainStroke.Thickness = 2
     mainStroke.Color = Color3.fromRGB(40, 40, 40)
 
     local CloseBtn = Instance.new("TextButton", MainFrame)
@@ -202,7 +226,7 @@ local function CreateGUI()
     Title.Text = Config.HubName
     Title.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
     Title.TextColor3 = Color3.fromRGB(0, 170, 255)
-    Title.Font = Enum.Font.GothamBold;
+    Title.Font = Enum.Font.GothamBold
     Title.TextSize = 16
     Instance.new("UICorner", Title).CornerRadius = UDim.new(0, 15)
 
@@ -212,7 +236,7 @@ local function CreateGUI()
     PromoText.BackgroundTransparency = 1
     PromoText.Text = Config.HubDescription
     PromoText.TextColor3 = Color3.fromRGB(0, 170, 255)
-    PromoText.Font = Enum.Font.GothamBold;
+    PromoText.Font = Enum.Font.GothamBold
     PromoText.TextSize = 14
     PromoText.TextWrapped = true
 
@@ -235,7 +259,7 @@ local function CreateGUI()
         DiscordBtn.Size = UDim2.new(0.85, 0, 0, 35)
         DiscordBtn.Position = UDim2.new(0.075, 0, 0, currentYOffset)
         DiscordBtn.Text = "      JOIN DISCORD"
-        DiscordBtn.Font = "GothamBold";
+        DiscordBtn.Font = "GothamBold"
         DiscordBtn.TextSize = 14
         DiscordBtn.BackgroundColor3 = Color3.fromRGB(88, 101, 242)
         DiscordBtn.TextColor3 = Color3.new(1, 1, 1)
@@ -247,11 +271,11 @@ local function CreateGUI()
         DiscordIcon.Position = UDim2.new(0.1, 0, 0.5, -10)
         DiscordIcon.BackgroundTransparency = 1
         DiscordIcon.Image = "rbxassetid://18505728201"
-        
+
         DiscordBtn.MouseButton1Click:Connect(function()
             fSetClipboard(Config.DiscordURL)
             local Status = MainFrame:FindFirstChild("StatusLabel")
-            if Status then 
+            if Status then
                 Status.Text = "Discord Link Copied!"
                 Status.TextColor3 = Color3.fromRGB(88, 101, 242)
             end
@@ -260,7 +284,7 @@ local function CreateGUI()
                 syn.request({Url = "http://localhost:1111/discord?invite=" .. inviteCode, Method = "GET"})
             end
         end)
-        
+
         currentYOffset = currentYOffset + 45
     end
 
@@ -269,7 +293,7 @@ local function CreateGUI()
         InstaBtn.Size = UDim2.new(0.85, 0, 0, 35)
         InstaBtn.Position = UDim2.new(0.075, 0, 0, currentYOffset)
         InstaBtn.Text = "      FOLLOW INSTAGRAM"
-        InstaBtn.Font = "GothamBold";
+        InstaBtn.Font = "GothamBold"
         InstaBtn.TextSize = 14
         InstaBtn.BackgroundColor3 = Color3.fromRGB(225, 48, 108)
         InstaBtn.TextColor3 = Color3.new(1, 1, 1)
@@ -281,25 +305,25 @@ local function CreateGUI()
         InstaIcon.Position = UDim2.new(0.1, 0, 0.5, -10)
         InstaIcon.BackgroundTransparency = 1
         InstaIcon.Image = "rbxassetid://18355586382"
-        
+
         InstaBtn.MouseButton1Click:Connect(function()
             fSetClipboard(Config.InstagramURL)
             local Status = MainFrame:FindFirstChild("StatusLabel")
-            if Status then 
+            if Status then
                 Status.Text = "Instagram Link Copied!"
                 Status.TextColor3 = Color3.fromRGB(225, 48, 108)
             end
         end)
-        
+
         currentYOffset = currentYOffset + 45
     end
-    
+
     if Config.ShowYoutube then
         local YTBtn = Instance.new("TextButton", MainFrame)
         YTBtn.Size = UDim2.new(0.85, 0, 0, 35)
         YTBtn.Position = UDim2.new(0.075, 0, 0, currentYOffset)
         YTBtn.Text = "      SUBSCRIBE YOUTUBE"
-        YTBtn.Font = "GothamBold";
+        YTBtn.Font = "GothamBold"
         YTBtn.TextSize = 14
         YTBtn.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
         YTBtn.TextColor3 = Color3.new(1, 1, 1)
@@ -311,7 +335,7 @@ local function CreateGUI()
         YTIcon.Position = UDim2.new(0.1, 0, 0.5, -10)
         YTIcon.BackgroundTransparency = 1
         YTIcon.Image = "rbxassetid://82532989017804"
-        
+
         YTBtn.MouseButton1Click:Connect(function()
             fSetClipboard(Config.YoutubeURL)
             local Status = MainFrame:FindFirstChild("StatusLabel")
@@ -320,7 +344,7 @@ local function CreateGUI()
                 Status.TextColor3 = Color3.fromRGB(255, 0, 0)
             end
         end)
-        
+
         currentYOffset = currentYOffset + 45
     end
 
@@ -329,9 +353,9 @@ local function CreateGUI()
     KeyInput.Position = UDim2.new(0.075, 0, 0, currentYOffset + 15)
     KeyInput.PlaceholderText = "Enter Key..."
     KeyInput.Text = ""
-    KeyInput.Font = Enum.Font.GothamSemibold;
+    KeyInput.Font = Enum.Font.GothamSemibold
     KeyInput.TextSize = 14
-    KeyInput.BackgroundColor3 = Color3.fromRGB(25, 25, 25);
+    KeyInput.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
     KeyInput.TextColor3 = Color3.new(1, 1, 1)
     Instance.new("UICorner", KeyInput)
 
@@ -339,9 +363,9 @@ local function CreateGUI()
     VerifyBtn.Size = UDim2.new(0.4, 0, 0, 40)
     VerifyBtn.Position = UDim2.new(0.075, 0, 0, currentYOffset + 65)
     VerifyBtn.Text = "VERIFY"
-    VerifyBtn.Font = "GothamBold";
+    VerifyBtn.Font = "GothamBold"
     VerifyBtn.TextSize = 14
-    VerifyBtn.BackgroundColor3 = Color3.fromRGB(0, 120, 255);
+    VerifyBtn.BackgroundColor3 = Color3.fromRGB(0, 120, 255)
     VerifyBtn.TextColor3 = Color3.new(1, 1, 1)
     Instance.new("UICorner", VerifyBtn)
 
@@ -349,9 +373,9 @@ local function CreateGUI()
     GetKeyBtn.Size = UDim2.new(0.4, 0, 0, 40)
     GetKeyBtn.Position = UDim2.new(0.525, 0, 0, currentYOffset + 65)
     GetKeyBtn.Text = "GET KEY"
-    GetKeyBtn.Font = "GothamBold";
+    GetKeyBtn.Font = "GothamBold"
     GetKeyBtn.TextSize = 14
-    GetKeyBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 35);
+    GetKeyBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
     GetKeyBtn.TextColor3 = Color3.new(1, 1, 1)
     Instance.new("UICorner", GetKeyBtn)
 
@@ -362,10 +386,16 @@ local function CreateGUI()
     Status.BackgroundTransparency = 1
     Status.Text = "Waiting for input..."
     Status.TextColor3 = Color3.fromRGB(150, 150, 150)
-    Status.Font = Enum.Font.Gotham;
+    Status.Font = Enum.Font.Gotham
     Status.TextSize = 12
-    
+
     MainFrame.Size = UDim2.new(0, 340, 0, currentYOffset + 160)
+
+    -- Show the auto-login failure reason if we passed one in
+    if initialMessage and initialMessage ~= "" then
+        Status.Text = initialMessage
+        Status.TextColor3 = Color3.fromRGB(255, 150, 0)
+    end
 
     VerifyBtn.MouseButton1Click:Connect(function()
         local key = KeyInput.Text
@@ -392,38 +422,32 @@ local function CreateGUI()
             Status.Text = "Link Copied!"
             Status.TextColor3 = Color3.fromRGB(0, 170, 255)
         else
-            Status.Text = tostring(link) 
+            Status.Text = tostring(link)
             Status.TextColor3 = Color3.fromRGB(255, 100, 100)
         end
     end)
-
-    if isfile and isfile(Config.KeyFileName) then
-        local savedKey = readfile(Config.KeyFileName)
-        if savedKey ~= "" then
-            Status.Text = "Found saved key, verifying..."
-            task.spawn(function()
-                local success, msg = redeemKey(savedKey)
-                if success then
-                    Status.Text = "Auto-login success!"
-                    Status.TextColor3 = Color3.fromRGB(0, 255, 100)
-                    task.wait(0.5)
-                    ScreenGui:Destroy()
-                    StartMainScript()
-                else
-                    Status.Text = "Saved key expired or invalid."
-                    Status.TextColor3 = Color3.fromRGB(255, 150, 0)
-                end
-            end)
-        end
-    end
 end
+
+-------------------------------------------------------------------------------
+--! ENTRY POINT
+-------------------------------------------------------------------------------
 
 local player = game:GetService("Players").LocalPlayer
 local pGui = player:WaitForChild("PlayerGui")
 
+-- If the main script's GUI is already open, just re-run it (no key GUI).
 if pGui:FindFirstChild(Config.MainGuiName) then
-    StartMainScript() 
+    StartMainScript()
     return
 end
 
-CreateGUI()
+-- Try the saved key BEFORE building the GUI. If it works, the GUI is
+-- never created and the user sees nothing but the main script loading.
+local autoOk, autoMsg = TryAutoLogin()
+if autoOk then
+    return
+end
+
+-- Auto-login failed (no file / expired key / network down) → show the GUI
+-- with the failure reason as the status message.
+CreateGUI(autoMsg)
